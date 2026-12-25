@@ -50,3 +50,7 @@ No automatic retry. If a worker exits mid-job, follow the [recovery procedure](A
 The check samples host memory once. Other processes, containers, native code and
 detached work can exceed the estimate. The queue cannot stop external work or
 enforce system-wide limits. Use meaningless IDs. They are stored in clear text.
+
+## Research collection
+
+[Local AI Research, Runtime SDK and AI Evaluation](research/README.md): bilingual research notes, deterministic examples and regression tests. No live inference or private sources.
