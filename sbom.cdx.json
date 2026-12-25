@@ -1,0 +1,28 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "library",
+      "name": "orion-resource-manager",
+      "bom-ref": "orion-resource-manager",
+      "version": "0.1.0-rc.1",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "Source only. Python standard library required. Runtime and CI tools are not bundled."
+    }
+  },
+  "components": [],
+  "dependencies": [
+    {
+      "ref": "orion-resource-manager",
+      "dependsOn": []
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+*.sqlite*
+*.db
+*.log
+*.jsonl
+*.zip
+*.gguf
+.local/
+.auto-failover/
+reports/
+dist/
+build/
