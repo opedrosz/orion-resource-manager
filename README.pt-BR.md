@@ -45,3 +45,7 @@ A leitura de memória acontece uma vez. Outros programas e contêineres podem al
 a disponibilidade. Use somente funções confiáveis que terminem todo o trabalho
 antes de retornar ou lançar exceção. Não há servidor, inferência, controle de GPU
 ou limite global. Se o processo cair, siga a [recuperação manual](ARCHITECTURE.md#recovery).
+
+## Coleção de pesquisa
+
+[Pesquisa de IA local, SDK de runtime e avaliação de IA](research/README.pt-BR.md): notas bilíngues, exemplos determinísticos e regressões. Sem inferência real ou fontes privadas.
