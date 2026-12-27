@@ -1,0 +1,52 @@
+# API reference
+
+The installed import name is `orion_queue`. Runtime dependencies are limited to
+the Python standard library.
+
+## Types and telemetry
+
+```python
+MemorySnapshot(
+    total_bytes: int,
+    available_bytes: int,
+    committed_bytes: int | None = None,
+    free_bytes: int | None = None,
+    used_bytes: int | None = None,
+)
+```
+
+`memory_snapshot()` samples host memory. Linux prefers `MemAvailable` and falls
+back to free-page telemetry if it is absent. Windows reports available physical
+memory and a system-wide commit estimate. Collection errors raise `OSError`;
+invalid or inconsistent values are not replaced with invented numbers.
+
+`can_admit(snapshot, reserve_bytes=0, estimated_bytes=0)` returns whether
+`available_bytes >= reserve_bytes + estimated_bytes`. Invalid values raise
+`TypeError` or `ValueError`. This is a point-in-time admission decision, not a
+reservation or global limit.
+
+## Queue
+
+```python
+ResourceQueue(path: str | pathlib.Path)
+```
+
+Use a new, persistent local database file dedicated to one queue. In-memory
+databases, incompatible schemas and files containing unrelated tables are
+rejected. Coordination covers only cooperating users of that same local file.
+
+| Method | Contract |
+|---|---|
+| `enqueue(task_id, priority=50, estimated_bytes=0) -> bool` | IDs are 1–64 ASCII letters, digits, `_` or `-`. Priority and byte counts must fit SQLite signed 64-bit integers. Returns `False` for identical duplicate metadata; a duplicate ID with different metadata raises `ValueError`. |
+| `run_next(actions, *, reserve_bytes=0, snapshot=memory_snapshot) -> Outcome \| None` | Considers only queued IDs present in `actions`, selects at most one, samples memory immediately before invoking its synchronous callback, and records the result. Returns `None` when no attached task is eligible or the slot is occupied. Memory pressure returns `Outcome(..., "blocked_memory")` without invoking the callback; a later call may retry with bounded delay and attempts. |
+| `get(task_id) -> dict \| None` | Returns the task metadata row or `None`. |
+| `history(task_id) -> list[str]` | Returns recorded state events in insertion order. |
+| `cancel(task_id) -> bool` | Cancels only `queued` or `blocked_memory` tasks. It does not stop running code. |
+| `active() -> tuple[str, int] \| None` | Returns the active task ID and generation for operator review. |
+| `reconcile(task_id, generation, *, verified_stopped) -> None` | Releases a matching interrupted claim only when the caller passes literal `True` after independently verifying all task effects have stopped. The library cannot verify this assertion. |
+
+`Outcome` exposes `task_id`, `state` and `value`. Normal callback completion
+records `completed`; callback or telemetry exceptions record `failed` and
+propagate. A deferred callback result is unsupported and leaves custody held for
+manual reconciliation. Invalid input raises `TypeError` or `ValueError`; SQLite
+errors, including bounded lock timeouts, propagate to the caller.

@@ -1,8 +1,11 @@
 # Security
 
-Only the most recent source snapshot is reviewed during this experimental phase.
+This project is experimental and is not a sandbox or global resource boundary.
 Use a dedicated local directory, trusted inputs and synthetic identifiers.
-Review [the threat model](ARCHITECTURE.md) before using real data.
+Review [the architecture and database trust boundary](ARCHITECTURE.md) before
+using real data. The SQLite file exposes IDs and timing to readers; a writer can
+bypass or corrupt cooperative custody. The random owner token is not an
+authentication boundary against local database access.
 
 If available, use **Security → Report a vulnerability** in this repository.
 Otherwise open a minimal issue asking the maintainer for a private channel.
@@ -12,6 +15,11 @@ Never post credentials, personal paths, runtime files or production traces.
 Revoke exposed secrets before attempting cleanup.
 
 ## Português
+
+O projeto é experimental e não é sandbox nem limite global de recursos. O banco
+SQLite expõe IDs e horários a quem pode lê-lo; quem pode escrevê-lo pode
+contornar ou corromper a custódia cooperativa. O token aleatório não autentica
+um escritor local do banco.
 
 Use dados fictícios e um diretório exclusivo. Informe falhas em privado na aba
 Security, se disponível. Caso contrário, peça um canal privado em uma issue sem

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/opedrosz/orion-resource-manager/blob/main/research/evidence-ledger.schema.json",
+  "title": "ORION Resource Manager evidence ledger entry",
+  "type": "object",
+  "required": [
+    "experiment_id",
+    "commit",
+    "environment",
+    "configuration",
+    "test_type",
+    "expected_result",
+    "observed_result",
+    "status",
+    "limitations"
+  ],
+  "properties": {
+    "experiment_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "environment": {
+      "type": "object",
+      "required": ["platform", "python"],
+      "properties": {
+        "platform": {"type": "string", "minLength": 1},
+        "python": {"type": "string", "minLength": 1},
+        "sqlite": {"type": "string"},
+        "runner": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "configuration": {
+      "type": "object"
+    },
+    "test_type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "expected_result": {},
+    "observed_result": {},
+    "status": {
+      "enum": ["PASS", "FAIL", "PARTIAL", "BLOCKED"]
+    },
+    "limitations": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "evidence_reference": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

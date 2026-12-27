@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
@@ -15,8 +16,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-GIB = 1024 ** 3
-DEFAULT_RESERVE_BYTES = 2 * GIB
+DEFAULT_RESERVE_BYTES = 0
+SQLITE_INTEGER_MAX = 2**63 - 1
+SQLITE_INTEGER_MIN = -(2**63)
+MAX_MEMORY_ATTEMPTS = 5
+MEMORY_RETRY_BASE_SECONDS = 0.1
+MEMORY_RETRY_MAX_SECONDS = 2.0
+PRIORITY_AGING_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -24,6 +30,8 @@ class MemorySnapshot:
     total_bytes: int
     available_bytes: int
     committed_bytes: int | None = None
+    free_bytes: int | None = None
+    used_bytes: int | None = None
 
 
 class _MEMORYSTATUSEX(ctypes.Structure):
@@ -36,32 +44,119 @@ class _MEMORYSTATUSEX(ctypes.Structure):
     ]
 
 
-def memory_snapshot() -> MemorySnapshot:
-    """Read physical/commit memory; never starts or stops another process."""
+def _backend() -> str:
+    """Single platform-dispatch point: 'windows', 'linux' or 'posix'.
+
+    Tests mock this function to exercise a specific backend on any host;
+    mocking sys.platform alone cannot override the os.name check.
+    """
     if os.name == "nt":
+        return "windows"
+    if sys.platform == "linux":
+        return "linux"
+    return "posix"
+
+
+def memory_snapshot() -> MemorySnapshot:
+    """Read physical/commit memory at call time; never controls another process.
+
+    Linux prefers MemAvailable. If the kernel does not expose it, free pages are
+    used as a conservative fallback; that value excludes reclaimable cache.
+    """
+    backend = _backend()
+    if backend == "windows":
         state = _MEMORYSTATUSEX()
         state.dwLength = ctypes.sizeof(state)
         if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(state)):
             raise OSError("GlobalMemoryStatusEx failed")
+        total = state.ullTotalPhys
+        available = state.ullAvailPhys
+        if total <= 0 or available > total:
+            raise OSError("GlobalMemoryStatusEx returned inconsistent physical memory")
+        if state.ullTotalPageFile < state.ullAvailPageFile:
+            raise OSError("GlobalMemoryStatusEx returned inconsistent commit memory")
         committed = state.ullTotalPageFile - state.ullAvailPageFile
-        return MemorySnapshot(state.ullTotalPhys, state.ullAvailPhys, committed)
-    page = os.sysconf("SC_PAGE_SIZE")
-    total = os.sysconf("SC_PHYS_PAGES") * page
-    available = os.sysconf("SC_AVPHYS_PAGES") * page
-    return MemorySnapshot(total, available, None)
+        return MemorySnapshot(total, available, committed, None, total - available)
+
+    if backend == "linux":
+        try:
+            lines = Path("/proc/meminfo").read_text(encoding="ascii").splitlines()
+        except OSError:
+            lines = []
+        if lines:
+            values = {}
+            for line in lines:
+                if line.startswith(("MemTotal:", "MemFree:", "MemAvailable:")):
+                    match = re.fullmatch(
+                        r"([A-Za-z_()]+):\s+([0-9]+)\s+kB", line)
+                    if match is None:
+                        raise OSError("/proc/meminfo contains malformed memory telemetry")
+                    values[match.group(1)] = int(match.group(2)) * 1024
+            total = values.get("MemTotal")
+            if total is None or total <= 0:
+                raise OSError("/proc/meminfo has no valid MemTotal")
+            free = values.get("MemFree")
+            available = values.get("MemAvailable")
+            if available is None:
+                available = _free_pages_bytes()
+                if free is None:
+                    free = available
+            if available > total or (free is not None and free > total):
+                raise OSError("/proc/meminfo returned inconsistent physical memory")
+            return MemorySnapshot(total, available, None, free, total - available)
+
+    total, available = _sysconf_memory()
+    return MemorySnapshot(total, available, None, available, total - available)
+
+
+def _sysconf(name: str) -> int:
+    """Single mockable point for POSIX sysconf; absent on Windows."""
+    fn = getattr(os, "sysconf", None)
+    if fn is None:
+        raise OSError("os.sysconf is not available on this platform")
+    return fn(name)
+
+
+def _free_pages_bytes() -> int:
+    page = _sysconf("SC_PAGE_SIZE")
+    free_pages = _sysconf("SC_AVPHYS_PAGES")
+    if type(page) is not int or page <= 0 or type(free_pages) is not int or free_pages < 0:
+        raise OSError("system returned invalid free-page telemetry")
+    return page * free_pages
+
+
+def _sysconf_memory() -> tuple[int, int]:
+    page = _sysconf("SC_PAGE_SIZE")
+    total = _sysconf("SC_PHYS_PAGES") * page
+    available = _sysconf("SC_AVPHYS_PAGES") * page
+    if page <= 0 or total <= 0 or available < 0 or available > total:
+        raise OSError("system returned inconsistent physical memory")
+    return total, available
 
 
 def _bytes(n: int) -> int:
-    if type(n) is not int or n < 0:
-        raise ValueError("expected nonnegative integer bytes")
+    if type(n) is not int or n < 0 or n > SQLITE_INTEGER_MAX:
+        raise ValueError("expected nonnegative signed 64-bit integer bytes")
     return n
 
 
 def can_admit(snapshot: MemorySnapshot, reserve_bytes: int = DEFAULT_RESERVE_BYTES,
               estimated_bytes: int = 0) -> bool:
+    if not isinstance(snapshot, MemorySnapshot):
+        raise TypeError("expected a MemorySnapshot")
+    total = _bytes(snapshot.total_bytes)
     available = _bytes(snapshot.available_bytes)
-    if available > _bytes(snapshot.total_bytes):
+    if total == 0:
+        raise ValueError("total must be positive")
+    if available > total:
         raise ValueError("available exceeds total")
+    if snapshot.free_bytes is not None:
+        if _bytes(snapshot.free_bytes) > total:
+            raise ValueError("free exceeds total")
+    if snapshot.used_bytes is not None and _bytes(snapshot.used_bytes) != total - available:
+        raise ValueError("used must equal total minus available")
+    if snapshot.committed_bytes is not None:
+        _bytes(snapshot.committed_bytes)
     return available >= _bytes(reserve_bytes) + _bytes(estimated_bytes)
 
 
@@ -76,6 +171,12 @@ class _Claim:
     generation: int
     estimated_bytes: int
     owner: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class _Terminal:
+    task_id: str
+    state: str
 
 
 @dataclass(frozen=True)
@@ -101,6 +202,7 @@ class ResourceQueue:
             if tables or version:
                 if tables != {"tasks", "events", "queue_slot"} or version != 1:
                     raise ValueError("use a new, dedicated queue file")
+                self._validate_schema(db)
                 self._slot(db)
             else:
                 db.execute("""CREATE TABLE tasks (
@@ -126,6 +228,43 @@ class ResourceQueue:
                 db.execute("PRAGMA user_version=1")
             db.commit()
 
+    @staticmethod
+    def _validate_schema(db):
+        expected = {
+            "tasks": [
+                ("sequence", "INTEGER", 0, 1), ("task_id", "TEXT", 1, 0),
+                ("priority", "INTEGER", 1, 0), ("estimated_bytes", "INTEGER", 1, 0),
+                ("state", "TEXT", 1, 0), ("submitted_at", "REAL", 1, 0),
+                ("started_at", "REAL", 0, 0), ("finished_at", "REAL", 0, 0),
+            ],
+            "events": [
+                ("sequence", "INTEGER", 0, 1), ("ts", "REAL", 1, 0),
+                ("task_id", "TEXT", 1, 0), ("event", "TEXT", 1, 0),
+            ],
+            "queue_slot": [
+                ("singleton", "INTEGER", 0, 1), ("task_id", "TEXT", 0, 0),
+                ("owner", "TEXT", 0, 0), ("generation", "INTEGER", 1, 0),
+            ],
+        }
+        for table, columns in expected.items():
+            actual = [
+                (row["name"], row["type"].upper(), row["notnull"], row["pk"])
+                for row in db.execute(f"PRAGMA table_info({table})")
+            ]
+            if actual != columns:
+                raise ValueError(f"incompatible {table} table schema")
+        unique_task_id = False
+        for index in db.execute("PRAGMA index_list(tasks)"):
+            if not index["unique"]:
+                continue
+            quoted = '"' + index["name"].replace('"', '""') + '"'
+            names = [row["name"] for row in db.execute(f"PRAGMA index_info({quoted})")]
+            unique_task_id |= names == ["task_id"]
+        if not unique_task_id:
+            raise ValueError("tasks.task_id must be unique")
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("queue database integrity check failed")
+
     @contextmanager
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
@@ -140,7 +279,16 @@ class ResourceQueue:
     def _slot(db):
         slot = db.execute("SELECT * FROM queue_slot WHERE singleton=1").fetchone()
         running = db.execute("SELECT task_id FROM tasks WHERE state='running'").fetchall()
-        if slot is None or [r[0] for r in running] != (
+        if (slot is None or type(slot["generation"]) is not int
+                or not 0 <= slot["generation"] <= SQLITE_INTEGER_MAX):
+            raise RuntimeError("invalid execution slot metadata")
+        if (slot["task_id"] is None) != (slot["owner"] is None):
+            raise RuntimeError("inconsistent execution slot custody")
+        if slot["task_id"] is not None and (
+                not isinstance(slot["task_id"], str) or not isinstance(slot["owner"], str)
+                or not slot["owner"] or slot["generation"] == 0):
+            raise RuntimeError("invalid execution slot custody")
+        if [r[0] for r in running] != (
                 [] if slot["task_id"] is None else [slot["task_id"]]):
             raise RuntimeError("inconsistent execution slot")
         return slot
@@ -149,8 +297,8 @@ class ResourceQueue:
         """Return False for an identical submission. IDs cannot be recycled."""
         _check_id(task_id)
         _bytes(estimated_bytes)
-        if type(priority) is not int:
-            raise ValueError("priority must be an integer")
+        if type(priority) is not int or not SQLITE_INTEGER_MIN <= priority <= SQLITE_INTEGER_MAX:
+            raise ValueError("priority must be a signed 64-bit integer")
         now = time.time()
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -186,7 +334,8 @@ class ResourceQueue:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             changed = db.execute("UPDATE tasks SET state='cancelled', finished_at=? "
-                                 "WHERE task_id=? AND state='queued'", (now, task_id)).rowcount
+                                 "WHERE task_id=? AND state IN ('queued', 'blocked_memory')",
+                                 (now, task_id)).rowcount
             if changed:
                 db.execute("INSERT INTO events(ts, task_id, event) VALUES (?, ?, 'cancelled')",
                            (now, task_id))
@@ -202,25 +351,60 @@ class ResourceQueue:
                 return slot["task_id"], slot["generation"]
             return None
 
-    def _claim_next(self, available: set[str]) -> _Claim | None:
+    def _claim_next(self, available: set[str]) -> _Claim | _Terminal | None:
         if not available:
             return None
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             slot = self._slot(db)
             if slot["task_id"] is not None:
+                db.commit()
                 return None
-            rows = db.execute("""SELECT task_id, estimated_bytes FROM tasks
-                WHERE state='queued' ORDER BY priority ASC, sequence ASC""")
-            row = next((r for r in rows if r["task_id"] in available), None)
-            if row is None:
+            now = time.time()
+            rows = db.execute("""SELECT task_id, estimated_bytes, state, priority,
+                    sequence, submitted_at, finished_at,
+                    (SELECT COUNT(*) FROM events e
+                     WHERE e.task_id=tasks.task_id AND e.event='blocked_memory') AS blocks
+                FROM tasks WHERE state IN ('queued', 'blocked_memory')""").fetchall()
+            candidates = []
+            for row in rows:
+                if row["task_id"] not in available:
+                    continue
+                if row["state"] == "blocked_memory":
+                    attempts = row["blocks"]
+                    if attempts >= MAX_MEMORY_ATTEMPTS:
+                        db.execute("UPDATE tasks SET state='failed', finished_at=? "
+                                   "WHERE task_id=? AND state='blocked_memory'",
+                                   (now, row["task_id"]))
+                        db.execute("INSERT INTO events(ts, task_id, event) "
+                                   "VALUES (?, ?, 'failed')", (now, row["task_id"]))
+                        db.commit()
+                        return _Terminal(row["task_id"], "failed")
+                    delay = min(MEMORY_RETRY_BASE_SECONDS * 2 ** (attempts - 1),
+                                MEMORY_RETRY_MAX_SECONDS)
+                    # Clock rollback: a finished_at implausibly far in the
+                    # future must not strand the task; treat retry as due.
+                    if row["finished_at"] is None or (
+                            row["finished_at"] <= now + delay
+                            and now < row["finished_at"] + delay):
+                        continue
+                age = max(0, int((now - row["submitted_at"]) // PRIORITY_AGING_SECONDS))
+                candidates.append((row["priority"] - age, row["sequence"], row))
+            if not candidates:
+                db.commit()
                 return None
+            row = min(candidates, key=lambda candidate: candidate[:2])[2]
             task_id = row["task_id"]
+            generation = slot["generation"] + 1
+            if generation > SQLITE_INTEGER_MAX:
+                raise OverflowError("queue generation exhausted SQLite integer range")
             claim = _Claim(task_id, slot["generation"] + 1, row["estimated_bytes"],
                            secrets.token_hex(32))
-            now = time.time()
-            db.execute("UPDATE tasks SET state='running', started_at=? "
-                       "WHERE task_id=? AND state='queued'", (now, task_id))
+            changed = db.execute("UPDATE tasks SET state='running', started_at=?, finished_at=NULL "
+                                 "WHERE task_id=? AND state=?",
+                                 (now, task_id, row["state"])).rowcount
+            if changed != 1:
+                raise RuntimeError("selected task is no longer eligible")
             db.execute("UPDATE queue_slot SET task_id=?, owner=?, generation=? WHERE singleton=1",
                        (task_id, claim.owner, claim.generation))
             db.execute("INSERT INTO events(ts, task_id, event) VALUES (?, ?, 'started')",
@@ -240,8 +424,11 @@ class ResourceQueue:
                 (claim.task_id, claim.owner, claim.generation)).rowcount
             if changed != 1:
                 raise RuntimeError("stale or foreign claim")
-            db.execute("UPDATE tasks SET state=?, finished_at=? "
-                       "WHERE task_id=? AND state='running'", (state, now, claim.task_id))
+            changed = db.execute("UPDATE tasks SET state=?, finished_at=? "
+                                 "WHERE task_id=? AND state='running'",
+                                 (state, now, claim.task_id)).rowcount
+            if changed != 1:
+                raise RuntimeError("claimed task is no longer running")
             db.execute("INSERT INTO events(ts, task_id, event) VALUES (?, ?, ?)",
                        (now, claim.task_id, state))
             db.commit()
@@ -251,6 +438,8 @@ class ResourceQueue:
         if verified_stopped is not True:
             raise ValueError("independent stop verification required")
         _check_id(task_id)
+        if type(generation) is not int or not 1 <= generation <= SQLITE_INTEGER_MAX:
+            raise ValueError("generation must be a positive signed 64-bit integer")
         with self._connect() as db:
             db.execute("BEGIN")
             slot = self._slot(db)
@@ -272,6 +461,8 @@ class ResourceQueue:
                     or inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn)):
                 raise TypeError("expected synchronous callbacks")
         claim = self._claim_next(set(attached))
+        if isinstance(claim, _Terminal):
+            return Outcome(claim.task_id, claim.state)
         if claim is None:
             return None
         try:

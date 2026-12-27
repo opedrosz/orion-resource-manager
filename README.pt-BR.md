@@ -1,6 +1,6 @@
 # ORION Resource Manager
 
-[English](README.md) · [Arquitetura e recuperação](ARCHITECTURE.md) · [MIT](LICENSE)
+[English](README.md) · [Referência da API](API_REFERENCE.pt-BR.md) · [Arquitetura e recuperação](ARCHITECTURE.pt-BR.md) · [MIT](LICENSE)
 
 Fila experimental para funções Python síncronas que disputam memória na mesma
 máquina. Processos cooperantes compartilham um arquivo SQLite e uma única vaga.
@@ -8,9 +8,11 @@ Uma tarefa começa se a memória disponível cobrir a estimativa e a reserva.
 
 ## Experimente
 
-Use CPython 3.13 com SQLite no Windows ou Linux. Na raiz do projeto, execute
+Compatível com CPython 3.11–3.13, SQLite, Windows e Linux. Instale a partir do
+checkout e execute o exemplo e os testes:
 
 ```sh
+python -m pip install .
 python -B example.py
 python -B -m unittest discover -s tests -v
 ```
@@ -25,8 +27,8 @@ large blocked_memory None
 
 ## Uso
 
-Mantenha `orion_queue.py` e sua licença junto do seu projeto. Use um banco local,
-privado e exclusivo da fila.
+O import instalado continua sendo `orion_queue`. Use um banco local, privado e
+exclusivo da fila.
 
 ```python
 from orion_queue import ResourceQueue
@@ -37,15 +39,36 @@ resultado = q.run_next({"batch_42": lambda: sum(range(1000))})
 print(q.get("batch_42")["state"], q.history("batch_42"))
 ```
 
-A reserva padrão é 2 GiB. Números menores têm prioridade entre as tarefas com função
-disponível. O ID é permanente. Para repetir uma tarefa bloqueada ou com falha, use
-um ID novo. O banco registra os IDs em texto claro. Use identificadores sem significado.
+Não há reserva de RAM oculta; a reserva padrão é zero. Defina `reserve_bytes`
+conforme a aplicação ao chamar `run_next`. Números menores têm prioridade entre
+tarefas elegíveis; tarefas antigas ganham um ponto por minuto para limitar starvation.
+Uma tarefa bloqueada por memória permanece visível e pode passar por até cinco
+verificações de admissão, com espera limitada entre elas. Não há worker em segundo
+plano: o aplicativo precisa chamar `run_next` novamente. A função da tarefa não é
+executada quando a admissão é bloqueada. Ao atingir o limite, `run_next` retorna
+`failed` e registra o evento. Após erro de callback/telemetria, confira o estado
+terminal e use um ID novo para uma nova submissão. Se um worker cair durante a
+tarefa, siga a [recuperação manual](ARCHITECTURE.md#recovery).
 
-A leitura de memória acontece uma vez. Outros programas e contêineres podem alterar
-a disponibilidade. Use somente funções confiáveis que terminem todo o trabalho
-antes de retornar ou lançar exceção. Não há servidor, inferência, controle de GPU
-ou limite global. Se o processo cair, siga a [recuperação manual](ARCHITECTURE.md#recovery).
+No Linux, `MemAvailable` tem preferência. Se não existir, páginas livres são usadas
+como fallback conservador, sem incluir cache recuperável. `free_bytes` e
+`available_bytes` são distintos; `used_bytes` significa total menos disponível,
+uma estimativa para admissão, não RSS de processo. No Windows, a biblioteca coleta
+memória física disponível e uma estimativa de commit do sistema; não há aqui um
+contador de páginas livres diretamente equivalente.
+
+A coleta acontece imediatamente antes da admissão, não continuamente. Outros
+programas, contêineres, código nativo e trabalho destacado podem consumir mais
+memória depois da decisão. RAM é telemetria de admissão, não reserva nem limite
+global. Use somente funções confiáveis que terminem o trabalho antes de retornar
+ou lançar exceção. A fila não interrompe trabalho externo. IDs são armazenados
+em texto claro; use identificadores sem significado.
+
+A coordenação SQLite vale apenas para participantes cooperantes que usam o mesmo
+banco local dedicado. O arquivo do banco é uma fronteira de confiança: quem pode
+lê-lo ou escrevê-lo vê metadados ou pode contornar o protocolo. Tokens de custódia
+impedem finalizações cooperantes obsoletas, não um escritor local hostil.
 
 ## Coleção de pesquisa
 
-[Pesquisa de IA local, SDK de runtime e avaliação de IA](research/README.pt-BR.md): notas bilíngues, exemplos determinísticos e regressões. Sem inferência real ou fontes privadas.
+[Pesquisa de IA local, Runtime Contract Lab e avaliação de IA](research/README.pt-BR.md): notas bilíngues, exemplos determinísticos e regressões. Sem inferência real ou fontes privadas.
