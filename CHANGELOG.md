@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Retain the active generation and record an audit event when external shutdown is explicitly uncertain.
+- Reject unexpected queue schema objects and pin the qualified packaging backend.
+
 ## 0.1.0-rc.2 · Proposed candidate
 
 - Prefer Linux `MemAvailable`, expose separate free/available/used telemetry, and

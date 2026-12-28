@@ -23,3 +23,12 @@ Inclua uma regressão que demonstre o problema, descreva o comportamento esperad
 o sistema e a versão do Python. Use dados sintéticos, sem rede, e mantenha os
 dois guias sincronizados. Não declare cobertura ou plataforma validada sem
 medição. Envie apenas material que você possa licenciar sob MIT.
+
+## Packaging and versioning
+
+Build in a dedicated environment with the backend pinned in pyproject.toml.
+Run the unittest suite and examples from the source tree, then test the wheel
+import from outside that tree. Run the Windows and Linux CI matrix before
+releasing. Follow semantic versioning and keep changes in the Unreleased section
+until a candidate is approved. The existing version metadata identifies this
+development line. It does not authorize publishing a replacement artifact.

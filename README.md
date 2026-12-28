@@ -78,3 +78,13 @@ against stale cooperative completions, not a hostile local database writer.
 ## Research collection
 
 [Local AI Research, Runtime Contract Lab and AI Evaluation](research/README.md): bilingual research notes, deterministic examples and regression tests. No live inference or private sources.
+
+## Uncertain execution
+
+A synchronous callback that starts externally managed work can raise
+`ExecutionUncertain` if it cannot confirm that work has stopped. The queue
+records the event and keeps the active generation across restarts. Use
+`active()` to inspect it and reconcile only after independently confirming
+that the underlying work has stopped. The queue uses physical RAM admission
+with one cooperating execution slot. CPU, GPU and process supervision remain
+the application's responsibility.

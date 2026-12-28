@@ -186,6 +186,10 @@ class Outcome:
     value: Any = field(default=None, repr=False)
 
 
+class ExecutionUncertain(RuntimeError):
+    """Signal that a callback cannot confirm its work has stopped."""
+
+
 class ResourceQueue:
     """Durable metadata. Callbacks stay with each cooperating caller."""
 
@@ -230,6 +234,8 @@ class ResourceQueue:
 
     @staticmethod
     def _validate_schema(db):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger', 'view')").fetchone():
+            raise ValueError("queue database must not contain triggers or views")
         expected = {
             "tasks": [
                 ("sequence", "INTEGER", 0, 1), ("task_id", "TEXT", 1, 0),
@@ -255,7 +261,7 @@ class ResourceQueue:
                 raise ValueError(f"incompatible {table} table schema")
         unique_task_id = False
         for index in db.execute("PRAGMA index_list(tasks)"):
-            if not index["unique"]:
+            if not index["unique"] or index["partial"]:
                 continue
             quoted = '"' + index["name"].replace('"', '""') + '"'
             names = [row["name"] for row in db.execute(f"PRAGMA index_info({quoted})")]
@@ -277,9 +283,12 @@ class ResourceQueue:
 
     @staticmethod
     def _slot(db):
-        slot = db.execute("SELECT * FROM queue_slot WHERE singleton=1").fetchone()
-        running = db.execute("SELECT task_id FROM tasks WHERE state='running'").fetchall()
-        if (slot is None or type(slot["generation"]) is not int
+        slots = db.execute("SELECT * FROM queue_slot LIMIT 2").fetchall()
+        running = db.execute("SELECT task_id FROM tasks WHERE state='running' LIMIT 2").fetchall()
+        if len(slots) != 1 or slots[0]["singleton"] != 1:
+            raise RuntimeError("invalid execution slot metadata")
+        slot = slots[0]
+        if (type(slot["generation"]) is not int
                 or not 0 <= slot["generation"] <= SQLITE_INTEGER_MAX):
             raise RuntimeError("invalid execution slot metadata")
         if (slot["task_id"] is None) != (slot["owner"] is None):
@@ -433,6 +442,18 @@ class ResourceQueue:
                        (now, claim.task_id, state))
             db.commit()
 
+    def _record_uncertain(self, claim: _Claim) -> None:
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            slot = self._slot(db)
+            if (slot["task_id"], slot["owner"], slot["generation"]) != (
+                claim.task_id, claim.owner, claim.generation
+            ):
+                raise RuntimeError("stale or foreign claim")
+            db.execute("INSERT INTO events(ts, task_id, event) VALUES (?, ?, 'execution_uncertain')",
+                       (time.time(), claim.task_id))
+            db.commit()
+
     def reconcile(self, task_id: str, generation: int, *, verified_stopped: bool) -> None:
         """Manual recovery only. Externally verify all work has ended first."""
         if verified_stopped is not True:
@@ -467,7 +488,14 @@ class ResourceQueue:
             return None
         try:
             admitted = can_admit(snapshot(), reserve_bytes, claim.estimated_bytes)
+        except Exception:
+            self._finish(claim, "failed")
+            raise
+        try:
             value = attached[claim.task_id]() if admitted else None
+        except ExecutionUncertain:
+            self._record_uncertain(claim)
+            raise
         except Exception:
             self._finish(claim, "failed")
             raise
@@ -475,6 +503,7 @@ class ResourceQueue:
                 or inspect.isgenerator(value) or isinstance(value, Future)):
             if inspect.iscoroutine(value):
                 value.close()
+            self._record_uncertain(claim)
             raise TypeError("deferred result: slot held for manual reconciliation")
         state = "completed" if admitted else "blocked_memory"
         self._finish(claim, state)

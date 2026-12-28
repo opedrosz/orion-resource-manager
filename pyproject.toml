@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools==75.6.0"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,14 +7,14 @@ name = "orion-resource-manager"
 version = "0.1.0rc2"
 description = "A cooperative, SQLite-backed admission queue for synchronous Python jobs"
 readme = "README.md"
-license = {file = "LICENSE"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11,<3.14"
 dependencies = []
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
@@ -38,4 +38,3 @@ test = ["coverage==7.18.0"]
 [tool.setuptools]
 py-modules = ["orion_queue"]
 include-package-data = false
-license-files = ["LICENSE"]

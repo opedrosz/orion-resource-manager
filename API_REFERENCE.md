@@ -50,3 +50,14 @@ records `completed`; callback or telemetry exceptions record `failed` and
 propagate. A deferred callback result is unsupported and leaves custody held for
 manual reconciliation. Invalid input raises `TypeError` or `ValueError`; SQLite
 errors, including bounded lock timeouts, propagate to the caller.
+
+## Explicitly retain an uncertain claim
+
+Raise `orion_queue.ExecutionUncertain` from a callback only when that callback
+cannot establish that its work stopped. The exception propagates, and
+`history(task_id)` gains an `execution_uncertain` event. The task remains
+`running` and `active()` continues to expose its ID and generation.
+`reconcile(task_id, generation, verified_stopped=True)` is the existing
+operator path after independent stop verification. Ordinary callback errors
+keep their existing failed-and-release behavior. The same event is recorded
+when a callback returns an unsupported deferred result.

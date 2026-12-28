@@ -72,3 +72,11 @@ impedem finalizações cooperantes obsoletas, não um escritor local hostil.
 ## Coleção de pesquisa
 
 [Pesquisa de IA local, Runtime Contract Lab e avaliação de IA](research/README.pt-BR.md): notas bilíngues, exemplos determinísticos e regressões. Sem inferência real ou fontes privadas.
+
+## Encerramento incerto
+
+Quando um callback não consegue confirmar a parada do trabalho externo, ele
+pode lançar `ExecutionUncertain`. A fila registra o evento e retém o slot da
+geração mesmo após reabrir o banco. A reconciliação exige prova independente
+de encerramento. A fila coordena um slot cooperativo com admissão por RAM.
+CPU, GPU e supervisão de processos pertencem à aplicação.

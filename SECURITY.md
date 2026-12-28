@@ -24,3 +24,9 @@ um escritor local do banco.
 Use dados fictícios e um diretório exclusivo. Informe falhas em privado na aba
 Security, se disponível. Caso contrário, peça um canal privado em uma issue sem
 detalhes da falha. Não anexe arquivos de execução ou credenciais.
+
+Use a dedicated database on a local filesystem under a trusted account. Report
+uncertain external shutdown with ExecutionUncertain and retain the slot until
+independent stop verification. The queue rejects unexpected schema objects on
+reopen. This validation does not establish the integrity of an adversarially
+modified database.

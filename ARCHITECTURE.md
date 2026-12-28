@@ -69,3 +69,11 @@ use requires only the Python standard library. CI uses pinned checkout and
 setup-python actions to prepare runners. No provider credentials are used. Before an upgrade, quiesce
 workers and back up the closed database. Roll back code only against a compatible
 schema. Restoring an old database can duplicate effects and requires reconciliation.
+
+## Explicit uncertainty
+
+The task stays running when the synchronous adapter reports uncertain shutdown.
+This preserves the version 1 schema and the claim owner until reconciliation.
+An audit event distinguishes reported uncertainty from an ordinary running job.
+It carries the opaque task ID and event kind. No runtime-specific identity or
+exception message is stored.
