@@ -38,3 +38,8 @@ the same active identity is not distinguished by this mechanism.
 Treat the identity as local
 operational metadata. Stop all cooperating writers before restoring a queue
 database and verify effects that may already have occurred.
+
+## Secret detection
+
+See the [secret detection pipeline](tools/security/README.md) for local checks,
+release gates and incident handling.
