@@ -198,12 +198,15 @@ class ResourceQueue:
             raise ValueError("use a persistent local file")
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as db:
+        with self._connect(create=True) as db:
             db.execute("BEGIN IMMEDIATE")
-            tables = {row[0] for row in db.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+            objects = {(row[0], row[1]) for row in db.execute(
+                "SELECT type, name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")}
+            tables = {name for kind, name in objects if kind == "table"}
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if tables or version:
+            if db.execute("PRAGMA application_id").fetchone()[0]:
+                raise ValueError("use a dedicated queue file")
+            if objects or version:
                 if tables != {"tasks", "events", "queue_slot"} or version != 1:
                     raise ValueError("use a new, dedicated queue file")
                 self._validate_schema(db)
@@ -255,7 +258,7 @@ class ResourceQueue:
         for table, columns in expected.items():
             actual = [
                 (row["name"], row["type"].upper(), row["notnull"], row["pk"])
-                for row in db.execute(f"PRAGMA table_info({table})")
+                for row in db.execute(f"PRAGMA table_xinfo({table})")
             ]
             if actual != columns:
                 raise ValueError(f"incompatible {table} table schema")
@@ -272,11 +275,14 @@ class ResourceQueue:
             raise ValueError("queue database integrity check failed")
 
     @contextmanager
-    def _connect(self):
-        db = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA busy_timeout=5000")
+    def _connect(self, *, create: bool = False):
+        mode = "rwc" if create else "rw"
+        db = sqlite3.connect(
+            f"{self.path.as_uri()}?mode={mode}", uri=True, timeout=5.0, isolation_level=None
+        )
         try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA synchronous=FULL")
             yield db
         finally:
             db.close()
@@ -407,7 +413,7 @@ class ResourceQueue:
             generation = slot["generation"] + 1
             if generation > SQLITE_INTEGER_MAX:
                 raise OverflowError("queue generation exhausted SQLite integer range")
-            claim = _Claim(task_id, slot["generation"] + 1, row["estimated_bytes"],
+            claim = _Claim(task_id, generation, row["estimated_bytes"],
                            secrets.token_hex(32))
             changed = db.execute("UPDATE tasks SET state='running', started_at=?, finished_at=NULL "
                                  "WHERE task_id=? AND state=?",
@@ -464,8 +470,7 @@ class ResourceQueue:
         with self._connect() as db:
             db.execute("BEGIN")
             slot = self._slot(db)
-            if type(generation) is not int or (task_id, generation) != (
-                    slot["task_id"], slot["generation"]):
+            if (task_id, generation) != (slot["task_id"], slot["generation"]):
                 raise RuntimeError("active claim changed")
             claim = _Claim(task_id, generation, 0, slot["owner"])
         self._finish(claim, "orphaned")
@@ -499,11 +504,15 @@ class ResourceQueue:
         except Exception:
             self._finish(claim, "failed")
             raise
+        except BaseException:
+            # Cooperative interruption does not establish that the workload stopped.
+            self._record_uncertain(claim)
+            raise
         if (inspect.isawaitable(value) or inspect.isasyncgen(value)
                 or inspect.isgenerator(value) or isinstance(value, Future)):
+            self._record_uncertain(claim)
             if inspect.iscoroutine(value):
                 value.close()
-            self._record_uncertain(claim)
             raise TypeError("deferred result: slot held for manual reconciliation")
         state = "completed" if admitted else "blocked_memory"
         self._finish(claim, state)

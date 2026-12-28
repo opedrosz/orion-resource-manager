@@ -46,6 +46,11 @@ coordenação cobre somente participantes cooperantes que usam o mesmo arquivo l
 | `active() -> tuple[str, int] \| None` | Retorna o ID e a geração ativos para revisão do operador. |
 | `reconcile(task_id, generation, *, verified_stopped) -> None` | Libera uma reivindicação interrompida correspondente somente se o chamador passar `True` literal após verificar independentemente que todos os efeitos da tarefa terminaram. A biblioteca não verifica essa declaração. |
 
+Uma interrupção cooperativa do callback como `KeyboardInterrupt` registra
+`execution_uncertain`. Se o processo encerrar abruptamente, a reserva
+persiste e esse evento pode estar ausente. Só uma reconciliação concorrente
+consegue finalizar a geração ativa.
+
 `Outcome` expõe `task_id`, `state` e `value`. A conclusão normal do callback
 registra `completed`; exceções do callback ou da telemetria registram `failed` e
 são propagadas. Resultado adiado não é suportado e mantém a custódia para

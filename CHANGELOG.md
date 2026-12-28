@@ -3,7 +3,9 @@
 ## Unreleased
 
 - Retain the active generation and record an audit event when external shutdown is explicitly uncertain.
-- Reject unexpected queue schema objects and pin the qualified packaging backend.
+- Record cooperative interruption and retain the generation after abrupt process exit.
+- Refuse incompatible database identities, hidden columns and missing live backing files.
+- Pin the qualified packaging backend.
 
 ## 0.1.0-rc.2 · Proposed candidate
 

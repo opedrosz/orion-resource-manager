@@ -1,10 +1,18 @@
 
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, Event
 
 from orion_queue import ExecutionUncertain, MemorySnapshot, ResourceQueue
+
+
+def ample_memory():
+    return MemorySnapshot(100, 100)
 
 
 class CustodyTests(unittest.TestCase):
@@ -44,3 +52,98 @@ class CustodyTests(unittest.TestCase):
                 conn.close()
             with self.assertRaises(ValueError):
                 ResourceQueue(root)
+
+    def test_parallel_workers_and_recovery_release_only_one_generation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "queue.db"
+            queue = ResourceQueue(root)
+            queue.enqueue("first")
+            queue.enqueue("next")
+            entered = Event()
+            stop = Event()
+            start_reconcile = Barrier(4)
+
+            def interrupted():
+                entered.set()
+                if not stop.wait(10):
+                    raise TimeoutError("test did not release the callback")
+                raise KeyboardInterrupt
+
+            def reconcile(_):
+                reopened = ResourceQueue(root)
+                start_reconcile.wait(timeout=10)
+                try:
+                    reopened.reconcile("first", 1, verified_stopped=True)
+                except RuntimeError as error:
+                    self.assertIn(str(error), ("active claim changed", "stale or foreign claim"))
+                    return False
+                return True
+
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                active = workers.submit(
+                    queue.run_next, {"first": interrupted}, snapshot=ample_memory
+                )
+                try:
+                    self.assertTrue(entered.wait(10))
+                    reopened = ResourceQueue(root)
+                    self.assertEqual(reopened.active(), ("first", 1))
+                    self.assertIsNone(reopened.run_next(
+                        {"next": lambda: self.fail("slot is occupied")}, snapshot=ample_memory
+                    ))
+                finally:
+                    stop.set()
+                with self.assertRaises(KeyboardInterrupt):
+                    active.result(timeout=10)
+                self.assertEqual(queue.history("first")[-1], "execution_uncertain")
+                self.assertEqual(sum(workers.map(reconcile, range(4))), 1)
+            self.assertEqual(queue.history("first").count("orphaned"), 1)
+            self.assertEqual(queue.run_next({"next": lambda: "value"}, snapshot=ample_memory).value,
+                             "value")
+
+    def test_process_exit_holds_generation_until_confirmed(self):
+        snippet = """
+import os
+import sys
+from orion_queue import MemorySnapshot, ResourceQueue
+queue = ResourceQueue(sys.argv[1])
+queue.run_next({"first": lambda: os._exit(17)}, snapshot=lambda: MemorySnapshot(100, 100))
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "queue #1.db"
+            queue = ResourceQueue(root)
+            queue.enqueue("first")
+            child = subprocess.run([sys.executable, "-B", "-c", snippet, str(root)], timeout=20)
+            self.assertEqual(child.returncode, 17)
+            reopened = ResourceQueue(root)
+            self.assertEqual(reopened.active(), ("first", 1))
+            self.assertEqual(reopened.history("first"), ["queued", "started"])
+            reopened.reconcile("first", 1, verified_stopped=True)
+            self.assertEqual(reopened.get("first")["state"], "orphaned")
+
+    def test_rejects_wrong_application_and_view_only_database_without_initializing(self):
+        from contextlib import closing
+
+        with tempfile.TemporaryDirectory() as temp:
+            for command in ("PRAGMA application_id=123", "CREATE VIEW example AS SELECT 1"):
+                root = Path(temp) / ("application.db" if "PRAGMA" in command else "view.db")
+                with closing(sqlite3.connect(root)) as conn:
+                    conn.execute(command)
+                before = root.read_bytes()
+                with self.assertRaises(ValueError):
+                    ResourceQueue(root)
+                self.assertEqual(root.read_bytes(), before)
+
+    def test_rejects_corrupt_or_missing_backing_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "queue.db"
+            queue = ResourceQueue(root)
+            queue.enqueue("first")
+            root.rename(root.with_suffix(".saved"))
+            with self.assertRaises(sqlite3.OperationalError):
+                queue.active()
+            self.assertFalse(root.exists())
+            root.write_bytes(b"SQLite format 3\0" + bytes(120))
+            before = root.read_bytes()
+            with self.assertRaises(sqlite3.DatabaseError):
+                ResourceQueue(root)
+            self.assertEqual(root.read_bytes(), before)

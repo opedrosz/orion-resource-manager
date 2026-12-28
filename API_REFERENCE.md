@@ -60,4 +60,7 @@ cannot establish that its work stopped. The exception propagates, and
 `reconcile(task_id, generation, verified_stopped=True)` is the existing
 operator path after independent stop verification. Ordinary callback errors
 keep their existing failed-and-release behavior. The same event is recorded
-when a callback returns an unsupported deferred result.
+when a callback returns an unsupported deferred result or is interrupted
+by a non-ordinary exception such as `KeyboardInterrupt`. If the process
+exits abruptly, the persisted claim stays active. The event may be absent.
+Concurrent reconciliation of the same generation changes it only once.
