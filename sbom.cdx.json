@@ -1,13 +1,13 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "version": 2,
+  "version": 3,
   "metadata": {
     "component": {
       "type": "library",
       "name": "orion-resource-manager",
       "bom-ref": "orion-resource-manager",
-      "version": "0.1.0rc2",
+      "version": "0.1.0rc3",
       "licenses": [
         {
           "license": {

@@ -55,11 +55,14 @@ A crash, interrupt or failed final commit can leave a claim active. Do not use
 a timeout, process ID or a disconnected socket as proof of termination.
 
 1. Pause submissions and stop competing workers through your application.
-2. Inspect `q.active()`. Record its exact ID and generation. Verify independently
-   that all effects of that job have ended. If uncertain, keep the slot held.
-3. Only after verification, call `q.reconcile(recorded_id, recorded_generation, verified_stopped=True)`.
-   This is a trusted operator assertion. The library cannot verify it. A changed
-   generation rejects the action. The old ID becomes orphaned and cannot replay.
+2. Capture `identity = q.active_identity()` before verifying termination.
+   If it is None, there is no active claim to reconcile. Independently verify
+   that all effects of the identified job have ended. If uncertain, keep custody.
+3. Only after verification, call
+   `q.reconcile(identity.task_id, identity.generation, verified_stopped=True, identity=identity)`.
+   This is a trusted operator assertion. The library cannot verify it.
+   A changed identity rejects the action. Do not refresh the recorded identity
+   to reuse an earlier proof. The old ID becomes orphaned in the current database.
 4. Inspect history and reconcile any side effects before submitting a new ID.
 
 ## Release and rollback

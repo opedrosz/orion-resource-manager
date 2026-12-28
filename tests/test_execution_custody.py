@@ -37,9 +37,11 @@ class CustodyTests(unittest.TestCase):
             self.assertEqual(reopened.history("first"), ["queued", "started", "execution_uncertain"])
             self.assertFalse(reopened.cancel("first"))
             self.assertIsNone(reopened.run_next({"next": lambda: None}, snapshot=snapshot))
+            identity = reopened.active_identity()
+            self.assertIsNotNone(identity)
             with self.assertRaises(RuntimeError):
-                reopened.reconcile("first", 2, verified_stopped=True)
-            reopened.reconcile("first", 1, verified_stopped=True)
+                reopened.reconcile("first", 2, verified_stopped=True, identity=identity)
+            reopened.reconcile("first", 1, verified_stopped=True, identity=identity)
             self.assertEqual(reopened.run_next({"next": lambda: 1}, snapshot=snapshot).value, 1)
 
     def test_reopen_refuses_unexpected_database_triggers(self):
@@ -74,7 +76,7 @@ class CustodyTests(unittest.TestCase):
                 reopened = ResourceQueue(root)
                 start_reconcile.wait(timeout=10)
                 try:
-                    reopened.reconcile("first", 1, verified_stopped=True)
+                    reopened.reconcile("first", 1, verified_stopped=True, identity=identity)
                 except RuntimeError as error:
                     self.assertIn(str(error), ("active claim changed", "stale or foreign claim"))
                     return False
@@ -88,6 +90,8 @@ class CustodyTests(unittest.TestCase):
                     self.assertTrue(entered.wait(10))
                     reopened = ResourceQueue(root)
                     self.assertEqual(reopened.active(), ("first", 1))
+                    identity = reopened.active_identity()
+                    self.assertIsNotNone(identity)
                     self.assertIsNone(reopened.run_next(
                         {"next": lambda: self.fail("slot is occupied")}, snapshot=ample_memory
                     ))
@@ -118,7 +122,9 @@ queue.run_next({"first": lambda: os._exit(17)}, snapshot=lambda: MemorySnapshot(
             reopened = ResourceQueue(root)
             self.assertEqual(reopened.active(), ("first", 1))
             self.assertEqual(reopened.history("first"), ["queued", "started"])
-            reopened.reconcile("first", 1, verified_stopped=True)
+            identity = reopened.active_identity()
+            self.assertIsNotNone(identity)
+            reopened.reconcile("first", 1, verified_stopped=True, identity=identity)
             self.assertEqual(reopened.get("first")["state"], "orphaned")
 
     def test_rejects_wrong_application_and_view_only_database_without_initializing(self):
@@ -169,12 +175,51 @@ queue.run_next({"first": lambda: os._exit(17)}, snapshot=lambda: MemorySnapshot(
             current = ResourceQueue(root).active_identity()
             self.assertEqual(restored.active(), (original.task_id, original.generation))
             self.assertNotEqual(original.claim_token, current.claim_token)
+
+            with self.assertRaises(TypeError):
+                restored.reconcile(*restored.active(), verified_stopped=True)
+            self.assertEqual(restored.active_identity(), current)
+
+            for invalid in (None, True, object(), original.claim_token):
+                with self.subTest(invalid_type=type(invalid).__name__):
+                    with self.assertRaisesRegex(RuntimeError, "identity changed"):
+                        restored.reconcile(
+                            *restored.active(), verified_stopped=True, identity=invalid
+                        )
+                    self.assertEqual(restored.active_identity(), current)
+
             with self.assertRaisesRegex(RuntimeError, "identity changed"):
                 restored.reconcile(*restored.active(), verified_stopped=True, identity=original)
             self.assertEqual(restored.active_identity(), current)
             restored.reconcile(*restored.active(), verified_stopped=True, identity=current)
             self.assertIsNone(restored.active())
             self.assertEqual(restored.history("first").count("orphaned"), 1)
+
+    def test_recovery_identity_cannot_be_replayed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            queue = ResourceQueue(Path(temp) / "queue.db")
+            queue.enqueue("first")
+            queue.enqueue("next")
+            queue._claim_next({"first"})
+            identity = queue.active_identity()
+            self.assertIsNotNone(identity)
+
+            queue.reconcile(
+                identity.task_id, identity.generation,
+                verified_stopped=True, identity=identity
+            )
+
+            queue._claim_next({"next"})
+            current = queue.active_identity()
+
+            with self.assertRaises(RuntimeError):
+                queue.reconcile(
+                    identity.task_id, identity.generation,
+                    verified_stopped=True, identity=identity
+                )
+
+            self.assertEqual(queue.active_identity(), current)
+            self.assertEqual(queue.history("first").count("orphaned"), 1)
 
     def test_many_unattached_tasks_do_not_change_candidate_fifo(self):
         with tempfile.TemporaryDirectory() as temp:

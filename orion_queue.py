@@ -476,8 +476,8 @@ class ResourceQueue:
             db.commit()
 
     def reconcile(self, task_id: str, generation: int, *, verified_stopped: bool,
-                  identity: RecoveryIdentity | None = None) -> None:
-        """Manual recovery only. Externally verify all work has ended first."""
+                  identity: RecoveryIdentity) -> None:
+        """Recover only the exact observed claim after independent stop verification."""
         if verified_stopped is not True:
             raise ValueError("independent stop verification required")
         _check_id(task_id)
@@ -488,7 +488,7 @@ class ResourceQueue:
             slot = self._slot(db)
             if (task_id, generation) != (slot["task_id"], slot["generation"]):
                 raise RuntimeError("active claim changed")
-            if identity is not None and (
+            if (
                 type(identity) is not RecoveryIdentity
                 or identity != RecoveryIdentity(task_id, generation, slot["owner"])
             ):

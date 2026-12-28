@@ -44,7 +44,8 @@ coordenação cobre somente participantes cooperantes que usam o mesmo arquivo l
 | `history(task_id) -> list[str]` | Retorna eventos de estado na ordem de gravação. |
 | `cancel(task_id) -> bool` | Cancela somente tarefas `queued` ou `blocked_memory`; não interrompe código em execução. |
 | `active() -> tuple[str, int] \| None` | Retorna o ID e a geração ativos para revisão do operador. |
-| `reconcile(task_id, generation, *, verified_stopped) -> None` | Libera uma reivindicação interrompida correspondente somente se o chamador passar `True` literal após verificar independentemente que todos os efeitos da tarefa terminaram. A biblioteca não verifica essa declaração. |
+| `reconcile(task_id, generation, *, verified_stopped, identity) -> None` | Libera uma reivindicação interrompida correspondente somente se o chamador passar `True` literal após verificar independentemente que todos os efeitos da tarefa terminaram. A biblioteca não verifica essa declaração. |
+| `active_identity() -> RecoveryIdentity \| None` | Captura a identidade exata da reserva ativa. |
 
 Uma interrupção cooperativa do callback como `KeyboardInterrupt` registra
 `execution_uncertain`. Se o processo encerrar abruptamente, a reserva
@@ -54,8 +55,12 @@ consegue finalizar a geração ativa.
 Use `active_identity()` antes de confirmar a parada e passe a identidade
 retornada em `reconcile(..., identity=identity, verified_stopped=True)`.
 O vínculo distingue reservas que recebem o mesmo ID e geração após
-restauração de um snapshot anterior. Chamadas antigas sem identidade
-pressupõem a mesma linhagem contínua do banco.
+restauração de um snapshot anterior, quando os tokens são diferentes.
+Desde 0.1.0rc3, a identidade é obrigatória; sua omissão gera TypeError.
+Não atualize a identidade depois da verificação nem substitua a reserva
+verificada por outra. Restaurar um snapshot que já contém a mesma
+identidade ativa está fora dessa proteção. Pare todos os escritores antes
+de restaurar o banco e reconcilie os efeitos externos independentemente.
 
 `Outcome` expõe `task_id`, `state` e `value`. A conclusão normal do callback
 registra `completed`; exceções do callback ou da telemetria registram `failed` e

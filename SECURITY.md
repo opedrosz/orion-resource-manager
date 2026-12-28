@@ -32,6 +32,9 @@ reopen. This validation does not establish the integrity of an adversarially
 modified database.
 
 When verifying a workload stopped, capture `active_identity()` before
-verification and pass it back to `reconcile`. Treat the identity as local
+verification and pass it back to `reconcile` as a mandatory argument.
+Never reuse a proof for a different claim. A restored snapshot containing
+the same active identity is not distinguished by this mechanism.
+Treat the identity as local
 operational metadata. Stop all cooperating writers before restoring a queue
 database and verify effects that may already have occurred.

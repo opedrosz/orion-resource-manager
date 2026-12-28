@@ -2,7 +2,18 @@
 
 ## Unreleased
 
-- Bind stop verification to the exact reservation with optional recovery identity.
+- Breaking recovery API change: require the exact previously observed
+  `RecoveryIdentity` in every manual reconciliation.
+- Reject omitted, invalid and stale identities without releasing custody.
+- Preserve the SQLite schema; database rollback still requires external
+  reconciliation. Restoring the same active identity is outside this protection.
+- Candidate version: 0.1.0rc3; publication and full CI qualification pending.
+
+### Mudança de contrato (Português)
+
+- Identidade da reserva obrigatória em toda reconciliação manual.
+- Identidades ausentes, inválidas ou obsoletas não liberam a custódia.
+- Schema SQLite preservado; restauração exige reconciliação externa.
 - Count retry events only for attached, memory-blocked tasks.
 
 - Retain the active generation and record an audit event when external shutdown is explicitly uncertain.

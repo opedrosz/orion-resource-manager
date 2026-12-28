@@ -43,7 +43,7 @@ rejected. Coordination covers only cooperating users of that same local file.
 | `history(task_id) -> list[str]` | Returns recorded state events in insertion order. |
 | `cancel(task_id) -> bool` | Cancels only `queued` or `blocked_memory` tasks. It does not stop running code. |
 | `active() -> tuple[str, int] \| None` | Returns the active task ID and generation for operator review. |
-| `reconcile(task_id, generation, *, verified_stopped) -> None` | Releases a matching interrupted claim only when the caller passes literal `True` after independently verifying all task effects have stopped. The library cannot verify this assertion. |
+| `reconcile(task_id, generation, *, verified_stopped, identity) -> None` | Releases a matching interrupted claim only when the caller passes literal `True` after independently verifying all task effects have stopped. The library cannot verify this assertion. |
 | `active_identity() -> RecoveryIdentity \| None` | Captures the ID, generation and local identity of the exact reservation. |
 
 `Outcome` exposes `task_id`, `state` and `value`. Normal callback completion
@@ -58,20 +58,24 @@ Raise `orion_queue.ExecutionUncertain` from a callback only when that callback
 cannot establish that its work stopped. The exception propagates, and
 `history(task_id)` gains an `execution_uncertain` event. The task remains
 `running` and `active()` continues to expose its ID and generation.
-`reconcile(task_id, generation, verified_stopped=True)` is the existing
-operator path after independent stop verification. Ordinary callback errors
+Recovery requires the exact previously observed identity and independent
+stop verification, as described below. Ordinary callback errors
 keep their existing failed-and-release behavior. The same event is recorded
 when a callback returns an unsupported deferred result or is interrupted
 by a non-ordinary exception such as `KeyboardInterrupt`. If the process
 exits abruptly, the persisted claim stays active. The event may be absent.
 Concurrent reconciliation of the same generation changes it only once.
 
-For recovery across restarts or database replacement, obtain
+For every manual recovery, obtain
 `identity = queue.active_identity()` **before** verifying that the identified
 workload stopped. If there is an active claim, pass
 `queue.reconcile(identity.task_id, identity.generation, verified_stopped=True, identity=identity)`.
 The identity also distinguishes two claims with the same ID and generation
 created after restoring an older snapshot. An earlier proof cannot release
-the replacement claim. Legacy calls without `identity` remain scoped to
-one uninterrupted database history. Never release a claim based on elapsed
-time alone.
+a replacement claim with a different token. Since 0.1.0rc3, identity is
+mandatory; calls omitting it raise TypeError. Do not refresh the identity
+after verification or substitute a new claim for the verified one.
+Restoring a snapshot that already contains the same active identity is
+outside this protection. Quiesce all writers before restoring a database
+and independently reconcile external effects. Never release a claim based
+on elapsed time alone.

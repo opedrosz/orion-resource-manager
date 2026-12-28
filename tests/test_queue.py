@@ -292,20 +292,24 @@ class QueueTests(unittest.TestCase):
         self.q.enqueue("a")
         self.q.enqueue("b")
         stale = self.q._claim_next({"a"})
-        self.q.reconcile("a", 1, verified_stopped=True)
+        identity = self.q.active_identity()
+        self.assertIsNotNone(identity)
+        self.q.reconcile("a", 1, verified_stopped=True, identity=identity)
         current = self.q._claim_next({"b"})
         with self.assertRaises(RuntimeError):
             self.q._finish(stale, "completed")
         with self.assertRaises(RuntimeError):
-            self.q.reconcile("a", 1, verified_stopped=True)
+            self.q.reconcile("a", 1, verified_stopped=True, identity=identity)
         self.assertEqual(self.q.active(), ("b", current.generation))
 
     def test_no_weak_recovery(self):
         self.q.enqueue("a")
         self.q._claim_next({"a"})
+        identity = self.q.active_identity()
+        self.assertIsNotNone(identity)
         for flag in (False, 1, "yes"):
             with self.assertRaises(ValueError):
-                self.q.reconcile("a", 1, verified_stopped=flag)
+                self.q.reconcile("a", 1, verified_stopped=flag, identity=identity)
         self.assertEqual(self.q.active(), ("a", 1))
 
     def test_two_processes_one_slot(self):
@@ -406,7 +410,12 @@ class QueueTests(unittest.TestCase):
         worker.join(20)
         self.assertEqual(worker.exitcode, 17)
         self.assertIsNone(self.run_one({"b": self.fail}))
-        self.q.reconcile(*self.q.active(), verified_stopped=True)
+        identity = self.q.active_identity()
+        self.assertIsNotNone(identity)
+        self.q.reconcile(
+            identity.task_id, identity.generation,
+            verified_stopped=True, identity=identity
+        )
         self.assertEqual(self.q.get("a")["state"], "orphaned")
         self.assertEqual(self.run_one({"b": int}).state, "completed")
 

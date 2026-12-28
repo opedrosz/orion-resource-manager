@@ -61,14 +61,15 @@ Uma queda, interrupção ou falha no commit final pode deixar uma reivindicaçã
 ativa. Timeout, PID ou socket desconectado não provam que a tarefa terminou.
 
 1. Pause novas submissões e pare workers concorrentes pela aplicação.
-2. Inspecione `q.active()`. Registre o ID e a geração exatos. Verifique de forma
-   independente que a tarefa e todos os seus efeitos terminaram. Se houver
-   dúvida, mantenha a vaga ocupada.
+2. Capture `identity = q.active_identity()` antes de verificar o encerramento.
+   Se retornar None, não há reserva ativa para reconciliar. Verifique de forma
+   independente que a tarefa identificada e todos os seus efeitos terminaram.
+   Se houver dúvida, mantenha a custódia.
 3. Só depois da verificação, chame
-   `q.reconcile(recorded_id, recorded_generation, verified_stopped=True)`.
+   `q.reconcile(identity.task_id, identity.generation, verified_stopped=True, identity=identity)`.
    Essa é uma declaração confiável do operador; a biblioteca não consegue
-   verificá-la. Uma geração alterada rejeita a ação. O ID antigo vira órfão e
-   não pode ser reproduzido.
+   verificá-la. Uma identidade alterada rejeita a ação. Não atualize a identidade
+   registrada para reutilizar uma prova anterior. O ID antigo vira órfão no banco atual.
 4. Inspecione o histórico e reconcilie efeitos colaterais antes de enviar um ID
    novo.
 
