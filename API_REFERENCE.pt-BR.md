@@ -51,6 +51,12 @@ Uma interrupção cooperativa do callback como `KeyboardInterrupt` registra
 persiste e esse evento pode estar ausente. Só uma reconciliação concorrente
 consegue finalizar a geração ativa.
 
+Use `active_identity()` antes de confirmar a parada e passe a identidade
+retornada em `reconcile(..., identity=identity, verified_stopped=True)`.
+O vínculo distingue reservas que recebem o mesmo ID e geração após
+restauração de um snapshot anterior. Chamadas antigas sem identidade
+pressupõem a mesma linhagem contínua do banco.
+
 `Outcome` expõe `task_id`, `state` e `value`. A conclusão normal do callback
 registra `completed`; exceções do callback ou da telemetria registram `failed` e
 são propagadas. Resultado adiado não é suportado e mantém a custódia para

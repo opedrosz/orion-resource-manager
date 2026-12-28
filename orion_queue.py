@@ -190,6 +190,15 @@ class ExecutionUncertain(RuntimeError):
     """Signal that a callback cannot confirm its work has stopped."""
 
 
+@dataclass(frozen=True)
+class RecoveryIdentity:
+    """Local identity of the reservation observed before stop verification."""
+
+    task_id: str
+    generation: int
+    claim_token: str = field(repr=False)
+
+
 class ResourceQueue:
     """Durable metadata. Callbacks stay with each cooperating caller."""
 
@@ -358,12 +367,17 @@ class ResourceQueue:
             return bool(changed)
 
     def active(self) -> tuple[str, int] | None:
-        """Only expose the current id and generation for operator reconciliation."""
+        """Return the legacy ID and generation within the current database history."""
+        identity = self.active_identity()
+        return (identity.task_id, identity.generation) if identity else None
+
+    def active_identity(self) -> RecoveryIdentity | None:
+        """Observe the exact current claim for a subsequent stop verification."""
         with self._connect() as db:
             db.execute("BEGIN")
             slot = self._slot(db)
             if slot["task_id"] is not None:
-                return slot["task_id"], slot["generation"]
+                return RecoveryIdentity(slot["task_id"], slot["generation"], slot["owner"])
             return None
 
     def _claim_next(self, available: set[str]) -> _Claim | _Terminal | None:
@@ -377,16 +391,17 @@ class ResourceQueue:
                 return None
             now = time.time()
             rows = db.execute("""SELECT task_id, estimated_bytes, state, priority,
-                    sequence, submitted_at, finished_at,
-                    (SELECT COUNT(*) FROM events e
-                     WHERE e.task_id=tasks.task_id AND e.event='blocked_memory') AS blocks
-                FROM tasks WHERE state IN ('queued', 'blocked_memory')""").fetchall()
+                    sequence, submitted_at, finished_at FROM tasks
+                WHERE state IN ('queued', 'blocked_memory') ORDER BY sequence""").fetchall()
             candidates = []
             for row in rows:
                 if row["task_id"] not in available:
                     continue
                 if row["state"] == "blocked_memory":
-                    attempts = row["blocks"]
+                    attempts = db.execute(
+                        "SELECT COUNT(*) FROM events WHERE task_id=? AND event='blocked_memory'",
+                        (row["task_id"],),
+                    ).fetchone()[0]
                     if attempts >= MAX_MEMORY_ATTEMPTS:
                         db.execute("UPDATE tasks SET state='failed', finished_at=? "
                                    "WHERE task_id=? AND state='blocked_memory'",
@@ -460,7 +475,8 @@ class ResourceQueue:
                        (time.time(), claim.task_id))
             db.commit()
 
-    def reconcile(self, task_id: str, generation: int, *, verified_stopped: bool) -> None:
+    def reconcile(self, task_id: str, generation: int, *, verified_stopped: bool,
+                  identity: RecoveryIdentity | None = None) -> None:
         """Manual recovery only. Externally verify all work has ended first."""
         if verified_stopped is not True:
             raise ValueError("independent stop verification required")
@@ -472,6 +488,11 @@ class ResourceQueue:
             slot = self._slot(db)
             if (task_id, generation) != (slot["task_id"], slot["generation"]):
                 raise RuntimeError("active claim changed")
+            if identity is not None and (
+                type(identity) is not RecoveryIdentity
+                or identity != RecoveryIdentity(task_id, generation, slot["owner"])
+            ):
+                raise RuntimeError("active claim identity changed")
             claim = _Claim(task_id, generation, 0, slot["owner"])
         self._finish(claim, "orphaned")
 

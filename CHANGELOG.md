@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Bind stop verification to the exact reservation with optional recovery identity.
+- Count retry events only for attached, memory-blocked tasks.
+
 - Retain the active generation and record an audit event when external shutdown is explicitly uncertain.
 - Record cooperative interruption and retain the generation after abrupt process exit.
 - Refuse incompatible database identities, hidden columns and missing live backing files.

@@ -1,5 +1,6 @@
 
 import sqlite3
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -147,3 +148,41 @@ queue.run_next({"first": lambda: os._exit(17)}, snapshot=lambda: MemorySnapshot(
             with self.assertRaises(sqlite3.DatabaseError):
                 ResourceQueue(root)
             self.assertEqual(root.read_bytes(), before)
+
+    def test_stop_proof_does_not_transfer_across_snapshot_restore(self):
+        def uncertain():
+            raise ExecutionUncertain("synthetic unknown termination")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "queue.db"
+            queue = ResourceQueue(root)
+            queue.enqueue("first")
+            saved = shutil.copyfile(root, root.with_suffix(".saved"))
+            with self.assertRaises(ExecutionUncertain):
+                queue.run_next({"first": uncertain}, snapshot=ample_memory)
+            original = queue.active_identity()
+
+            shutil.copyfile(saved, root)
+            restored = ResourceQueue(root)
+            with self.assertRaises(ExecutionUncertain):
+                restored.run_next({"first": uncertain}, snapshot=ample_memory)
+            current = ResourceQueue(root).active_identity()
+            self.assertEqual(restored.active(), (original.task_id, original.generation))
+            self.assertNotEqual(original.claim_token, current.claim_token)
+            with self.assertRaisesRegex(RuntimeError, "identity changed"):
+                restored.reconcile(*restored.active(), verified_stopped=True, identity=original)
+            self.assertEqual(restored.active_identity(), current)
+            restored.reconcile(*restored.active(), verified_stopped=True, identity=current)
+            self.assertIsNone(restored.active())
+            self.assertEqual(restored.history("first").count("orphaned"), 1)
+
+    def test_many_unattached_tasks_do_not_change_candidate_fifo(self):
+        with tempfile.TemporaryDirectory() as temp:
+            queue = ResourceQueue(Path(temp) / "queue.db")
+            for i in range(60):
+                queue.enqueue(f"other-{i}", priority=-10)
+            queue.enqueue("first")
+            queue.enqueue("second")
+            actions = {"second": lambda: 2, "first": lambda: 1}
+            self.assertEqual(queue.run_next(actions, snapshot=ample_memory).value, 1)
+            self.assertEqual(queue.get("other-0")["state"], "queued")

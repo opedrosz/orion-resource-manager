@@ -30,3 +30,8 @@ uncertain external shutdown with ExecutionUncertain and retain the slot until
 independent stop verification. The queue rejects unexpected schema objects on
 reopen. This validation does not establish the integrity of an adversarially
 modified database.
+
+When verifying a workload stopped, capture `active_identity()` before
+verification and pass it back to `reconcile`. Treat the identity as local
+operational metadata. Stop all cooperating writers before restoring a queue
+database and verify effects that may already have occurred.
