@@ -36,6 +36,19 @@ class ContractLabTests(unittest.TestCase):
         self.assertEqual(self.get(None)[0], 401)
         self.assertEqual(self.get("invalid")[0], 401)
 
+    def test_rejects_out_of_range_numbers(self):
+        for number in ("1e999", "9223372036854775808", "100000000000000000000"):
+            with self.subTest(number=number):
+                status, _ = self.post_raw('{"model": "' + MODEL + '", "value": ' + number + '}')
+                self.assertEqual(status, 400)
+
+    def test_rejects_invalid_sum_payloads(self):
+        for payload in ([], {"values": []}, {"values": ["2"]},
+                        {"values": [1e308, 1e308]}, {"values": [1e20]}):
+            with self.subTest(payload=payload):
+                status, _ = self.propose(payload=payload)
+                self.assertEqual(status, 400)
+
     def test_discovery(self):
         status, body = self.get(self.token)
         self.assertEqual((status, json.loads(body)), (200, {"data": [{"id": MODEL}]}))
