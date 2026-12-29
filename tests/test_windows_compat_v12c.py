@@ -89,8 +89,10 @@ class WindowsTargetedFixV12DTests(unittest.TestCase):
         contents = "MemTotal: 1000 kB\nMemFree: 100 kB\nMemAvailable: 600 kB\n"
         with patch.object(orion_queue.os, "name", "nt"), \
                 patch.object(orion_queue, "_backend", return_value="linux"), \
-                patch.object(orion_queue.Path, "read_text", return_value=contents):
+                patch.object(orion_queue, "Path") as path:
+            path.return_value.read_text.return_value = contents
             snap = memory_snapshot()
+        path.assert_called_once_with("/proc/meminfo")
         self.assertEqual(snap.total_bytes, 1000 * 1024)
         self.assertEqual(snap.available_bytes, 600 * 1024)
 
