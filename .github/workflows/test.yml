@@ -3,6 +3,9 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -12,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ['3.13']
+        python: ['3.11', '3.12', '3.13']
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -21,5 +24,42 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - run: python -B -m unittest discover -s tests -v
-      - run: python -B example.py
+      - run: python -m pip install ".[build,test]"
+      - run: python -W error::ResourceWarning -m coverage run --source=orion_queue,contract_lab,research_matrix -m unittest discover -s tests -v
+      - run: python -m coverage report --fail-under=90 -m
+      - run: python -m build --sdist --wheel
+      - name: Verify package artifacts and clean installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv clean-venv
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            clean_python="$PWD/clean-venv/Scripts/python.exe"
+          else
+            clean_python="$PWD/clean-venv/bin/python"
+          fi
+          "$clean_python" -m pip install --no-deps dist/*.whl
+          smoke_dir="$(mktemp -d)"
+          cp example.py "$smoke_dir/example.py"
+          (
+            cd "$smoke_dir"
+            "$clean_python" -c 'import orion_queue, pathlib, sys; location = pathlib.Path(orion_queue.__file__).resolve(); assert location.is_relative_to(pathlib.Path(sys.prefix).resolve()); print(location)'
+            "$clean_python" example.py
+          )
+          python - <<'PY'
+          from pathlib import Path
+          import tarfile
+          import zipfile
+
+          wheel = next(Path("dist").glob("*.whl"))
+          source = next(Path("dist").glob("*.tar.gz"))
+          with zipfile.ZipFile(wheel) as archive:
+              wheel_names = archive.namelist()
+          with tarfile.open(source, "r:gz") as archive:
+              source_names = archive.getnames()
+          forbidden = (".git/", "__pycache__/", ".sqlite", ".sqlite3", ".log")
+          for artifact, names in ((wheel, wheel_names), (source, source_names)):
+              unexpected = [name for name in names if any(part in name for part in forbidden)]
+              if unexpected:
+                  raise SystemExit(f"unexpected files in {artifact}: {unexpected}")
+          PY
